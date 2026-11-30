@@ -19,17 +19,28 @@ import { RemoteSession } from './entities/remote-session.entity';
     }),
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
-      useFactory: (configService: ConfigService) => ({
-        type: 'mysql',
-        host: configService.get('DB_HOST', 'localhost'),
-        port: configService.get('DB_PORT', 3306),
-        username: configService.get('DB_USERNAME', 'root'),
-        password: configService.get('DB_PASSWORD', ''),
-        database: configService.get('DB_DATABASE', 'helpdesktauri'),
-        entities: [User, Ticket, TicketMessage, RemoteSession],
-        synchronize: true, // Solo para desarrollo
-        logging: process.env.NODE_ENV === 'development',
-      }),
+      useFactory: (configService: ConfigService) => {
+        const isProd = configService.get('NODE_ENV') === 'production';
+        // DATABASE_URL (e.g. Railway: ${{MySQL.MYSQL_URL}}) takes precedence over DB_* vars.
+        const url = configService.get<string>('DATABASE_URL');
+        const sync = configService.get<string>('DB_SYNC');
+        return {
+          type: 'mysql' as const,
+          ...(url
+            ? { url }
+            : {
+                host: configService.get<string>('DB_HOST', 'localhost'),
+                port: Number(configService.get('DB_PORT', 3306)),
+                username: configService.get<string>('DB_USERNAME', 'root'),
+                password: configService.get<string>('DB_PASSWORD', ''),
+                database: configService.get<string>('DB_DATABASE', 'helpdesktauri'),
+              }),
+          entities: [User, Ticket, TicketMessage, RemoteSession],
+          // Schema auto-sync: on by default in dev; in production only when DB_SYNC=true.
+          synchronize: sync !== undefined ? sync === 'true' : !isProd,
+          logging: configService.get('NODE_ENV') === 'development',
+        };
+      },
       inject: [ConfigService],
     }),
     AuthModule,

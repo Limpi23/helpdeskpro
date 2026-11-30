@@ -1,7 +1,7 @@
 {
   "name": "appdesk-tauri",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Sistema de HelpDesk con acceso remoto - Aplicación de escritorio",
   "author": "Jonathan Barrero",
@@ -72,5 +72,6 @@
   "engines": {
     "node": ">=18.0.0",
     "pnpm": ">=8.0.0"
-  }
+  },
+  "packageManager": "pnpm@10.5.2"
 }

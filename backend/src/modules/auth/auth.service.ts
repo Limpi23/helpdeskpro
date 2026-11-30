@@ -30,7 +30,7 @@ export class AuthService {
         name: googleUser.name,
         avatar: googleUser.avatar,
         googleId: googleUser.googleId,
-        role: UserRole.CLIENTE,
+        role: this.isBootstrapAdmin(googleUser.email) ? UserRole.ADMIN : UserRole.CLIENTE,
       });
     } else if (!user.isActive) {
       throw new UnauthorizedException('Cuenta desactivada');
@@ -42,6 +42,19 @@ export class AuthService {
     }
 
     return user;
+  }
+
+  /**
+   * ADMIN_EMAILS (comma-separated) bootstraps admins: a listed email that signs in
+   * with Google for the first time is created as admin. Existing users are never
+   * changed, so a later demotion from the Usuarios page sticks.
+   */
+  private isBootstrapAdmin(email: string): boolean {
+    const list = (process.env.ADMIN_EMAILS || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    return list.includes(email.trim().toLowerCase());
   }
 
   async generateJwtToken(user: User): Promise<string> {
