@@ -1,2 +1,4 @@
-export { default as RemoteClient } from './RemoteClient';
-export { default as RemoteAdmin } from './RemoteAdmin'; 
+export { RemoteSessionProvider, useRemoteSession } from './RemoteSessionProvider';
+export type { RemoteSessionContextValue, RequestOutcome, OutgoingRequest } from './RemoteSessionProvider';
+export { RemoteConnectButton } from './RemoteConnectButton';
+export type { RemoteConnectButtonProps } from './RemoteConnectButton';

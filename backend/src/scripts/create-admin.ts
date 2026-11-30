@@ -16,11 +16,11 @@ async function createAdmin(params: CreateAdminParams) {
   // Configuración de conexión a la base de datos
   const dataSource = new DataSource({
     type: 'mysql',
-    host: 'localhost',
-    port: 3306,
-    username: 'root',
-    password: 'Jonathanb22',
-    database: 'helpdesktauri',
+    host: process.env.DB_HOST || 'localhost',
+    port: Number(process.env.DB_PORT || 3306),
+    username: process.env.DB_USERNAME || 'root',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_DATABASE || 'helpdesktauri',
     entities: [User, Ticket, TicketMessage, RemoteSession],
     synchronize: true,
   });

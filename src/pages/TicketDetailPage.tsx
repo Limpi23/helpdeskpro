@@ -1,543 +1,520 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { ArrowLeft, ArrowUp, CircleCheck, Hand, Lock, Play, RotateCcw, SearchX, UserRoundPlus } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { remoteService } from '../services/remoteService';
+import { usePermissions } from '../hooks/usePermissions';
 import { ticketService } from '../services/ticketService';
-import { Ticket, TicketMessage } from '../types';
-import RemoteClient from '../components/RemoteControl/RemoteClient';
-import RemoteAdmin from '../components/RemoteControl/RemoteAdmin';
+import { RemoteConnectButton } from '../components/RemoteControl';
+import {
+  Avatar,
+  Button,
+  Card,
+  Dialog,
+  EmptyState,
+  EstadoBadge,
+  FieldError,
+  Label,
+  PrioridadBadge,
+  Skeleton,
+  Textarea,
+  buttonVariants,
+} from '../components/ui';
+import { cn } from '../lib/cn';
+import {
+  CATEGORIA_META,
+  ESTADOS,
+  ESTADO_LABEL,
+  errorMessage,
+  formatDateTime,
+  formatTime,
+  relativeTime,
+  ticketCode,
+  type Estado,
+} from '../lib/ticketMeta';
+import type { Ticket, TicketMessage } from '../types';
+
+/* ------------------------------------------------------------------ */
+
+const StatusTrack: React.FC<{ estado: Estado }> = ({ estado }) => {
+  const idx = ESTADOS.indexOf(estado);
+  return (
+    <ol className="flex items-center gap-1" aria-label={`Estado actual: ${ESTADO_LABEL[estado]}`}>
+      {ESTADOS.map((e, i) => (
+        <li key={e} className="flex flex-1 flex-col gap-1.5">
+          <span className={cn('h-1 rounded-full transition-colors duration-500', i <= idx ? 'bg-accent' : 'bg-surface-3')} />
+          <span className={cn('text-[11px]', i === idx ? 'font-medium text-fg' : 'text-fg-subtle')}>{ESTADO_LABEL[e]}</span>
+        </li>
+      ))}
+    </ol>
+  );
+};
+
+const MetaRow: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+  <div className="flex min-h-[32px] items-center justify-between gap-3">
+    <dt className="text-[12.5px] text-fg-subtle">{label}</dt>
+    <dd className="flex min-w-0 items-center gap-2 text-right text-[13px] text-fg">{children}</dd>
+  </div>
+);
+
+function authorName(m: TicketMessage) {
+  const a = m.autor as unknown;
+  if (typeof a === 'string') return a;
+  return m.autor?.name || (m.esOperador ? 'Operador' : 'Cliente');
+}
+
+/* ------------------------------------------------------------------ */
+
+const Bubble: React.FC<{
+  name: string;
+  avatar?: string;
+  time: string | Date;
+  mine: boolean;
+  staff: boolean;
+  grouped: boolean;
+  children: React.ReactNode;
+}> = ({ name, avatar, time, mine, staff, grouped, children }) => {
+  const reduce = useReducedMotion();
+  return (
+    <motion.li
+      initial={reduce ? false : { opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+      className={cn('flex gap-2.5', mine ? 'flex-row-reverse' : 'flex-row', grouped ? 'mt-1' : 'mt-4 first:mt-0')}
+    >
+      <div className="w-7 shrink-0">{!grouped && <Avatar name={name} src={avatar} size="sm" />}</div>
+      <div className={cn('flex min-w-0 max-w-[min(560px,82%)] flex-col', mine ? 'items-end' : 'items-start')}>
+        {!grouped && (
+          <div className={cn('mb-1 flex items-baseline gap-2 text-[12px]', mine && 'flex-row-reverse')}>
+            <span className="font-medium text-fg">{mine ? 'Tú' : name}</span>
+            {staff && !mine && <span className="rounded bg-accent-soft/15 px-1.5 py-px text-[10.5px] font-medium text-accent">Soporte</span>}
+            <span className="text-fg-subtle tabular" title={formatDateTime(time)}>{formatTime(time)}</span>
+          </div>
+        )}
+        <div
+          className={cn(
+            'whitespace-pre-wrap break-words px-3.5 py-2 text-[13.5px] leading-relaxed',
+            mine
+              ? 'rounded-2xl rounded-tr-md border border-accent/25 bg-accent-soft/[0.13] text-fg'
+              : 'rounded-2xl rounded-tl-md border border-border bg-surface-2 text-fg',
+            grouped && (mine ? 'rounded-tr-2xl' : 'rounded-tl-2xl'),
+          )}
+        >
+          {children}
+        </div>
+      </div>
+    </motion.li>
+  );
+};
+
+/* ------------------------------------------------------------------ */
 
 const TicketDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
-  const navigate = useNavigate();
-  const [ticket, setTicket] = useState<Ticket | null>(null);
-  const [messages, setMessages] = useState<TicketMessage[]>([]);
-  const [newMessage, setNewMessage] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [remoteSessionRequested, setRemoteSessionRequested] = useState(false);
-  const [remoteSessionActive, setRemoteSessionActive] = useState(false);
-  const [showResolveModal, setShowResolveModal] = useState(false);
+  const { isAdmin, isOperator } = usePermissions();
+  const staff = isAdmin() || isOperator();
+  const queryClient = useQueryClient();
+
+  const [draft, setDraft] = useState('');
+  const [resolveOpen, setResolveOpen] = useState(false);
+  const [closeOpen, setCloseOpen] = useState(false);
   const [solucion, setSolucion] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const [solucionError, setSolucionError] = useState<string | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  const ticketQuery = useQuery({
+    queryKey: ['ticket', id],
+    queryFn: () => ticketService.getTicket(id!),
+    enabled: !!id,
+  });
+  const messagesQuery = useQuery({
+    queryKey: ['ticket-messages', id],
+    queryFn: () => ticketService.getTicketMessages(id!),
+    enabled: !!id,
+    refetchInterval: 15000,
+  });
+
+  const ticket = ticketQuery.data;
+  const messages = useMemo(() => messagesQuery.data ?? [], [messagesQuery.data]);
 
   useEffect(() => {
-    const fetchTicketData = async () => {
-      if (!id) {
-        setError('ID de ticket inválido');
-        setLoading(false);
-        return;
-      }
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length]);
 
-      try {
-        setLoading(true);
-        setError(null);
-        
-        const [ticketData, ticketMessages] = await Promise.all([
-          ticketService.getTicket(id),
-          ticketService.getTicketMessages(id)
-        ]);
-        
-        setTicket(ticketData);
-        setMessages(ticketMessages);
-      } catch (err) {
-        console.error('Error al cargar ticket:', err);
-        setError('Error al cargar el ticket. Por favor, inténtelo de nuevo.');
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchTicketData();
-  }, [id]);
-
+  // Autosize composer
   useEffect(() => {
-    // Configurar servicios de acceso remoto
-    if (videoRef.current) {
-      remoteService.setRemoteVideoElement(videoRef.current);
-    }
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [draft]);
 
-    remoteService.setupEventListeners({
-      onSessionRequest: (session) => {
-        setRemoteSessionRequested(true);
-      },
-      onSessionAccepted: (session) => {
-        setRemoteSessionActive(true);
-      },
-      onSessionEnded: () => {
-        setRemoteSessionActive(false);
-        setRemoteSessionRequested(false);
-      },
-      onError: (error) => {
-        alert(`Error en sesión remota: ${error}`);
-      }
-    });
-
-    return () => {
-      remoteService.disconnect();
-    };
-  }, []);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
-
-  const handleSendMessage = async () => {
-    if (!newMessage.trim() || !ticket) return;
-    
-    try {
-      const message = await ticketService.addMessage(ticket.id, newMessage);
-      setMessages(prev => [...prev, message]);
-      setNewMessage('');
-    } catch (error) {
-      console.error('Error al enviar mensaje:', error);
-      alert('Error al enviar el mensaje. Por favor, inténtelo de nuevo.');
-    }
+  const applyTicket = (updated: Ticket) => {
+    // Some endpoints may return partial objects; merge to keep relations for the UI.
+    queryClient.setQueryData<Ticket>(['ticket', id], (prev) => (prev ? { ...prev, ...updated } : updated));
+    queryClient.invalidateQueries({ queryKey: ['tickets'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
   };
 
-  const handleUpdateStatus = async (newStatus: string) => {
-    if (!ticket) return;
-    
-    try {
-      const updatedTicket = await ticketService.updateTicketStatus(ticket.id, newStatus as any);
-      setTicket(updatedTicket);
-    } catch (error) {
-      console.error('Error al actualizar estado:', error);
-      alert('Error al actualizar el estado del ticket.');
-    }
-  };
+  const sendMutation = useMutation({
+    mutationFn: (contenido: string) => ticketService.addMessage(ticket!.id, contenido),
+    onSuccess: (message) => {
+      queryClient.setQueryData<TicketMessage[]>(['ticket-messages', id], (prev = []) => [...prev, message]);
+      setDraft('');
+    },
+    onError: (error) => toast.error('No se envió el mensaje', { description: errorMessage(error, 'Inténtalo de nuevo.') }),
+  });
 
-  const handleResolveTicket = async () => {
-    if (!ticket || !solucion.trim()) return;
-    
-    try {
-      setSubmitting(true);
-      const updatedTicket = await ticketService.resolveTicket(ticket.id, solucion);
-      setTicket(updatedTicket);
-      setShowResolveModal(false);
+  const statusMutation = useMutation({
+    mutationFn: (estado: Ticket['estado']) => ticketService.updateTicketStatus(ticket!.id, estado),
+    onSuccess: (updated, estado) => {
+      applyTicket(updated);
+      toast.success(`Ticket ${ESTADO_LABEL[estado].toLowerCase()}`);
+    },
+    onError: (error) => toast.error('No se pudo actualizar el estado', { description: errorMessage(error, 'Inténtalo de nuevo.') }),
+  });
+
+  const resolveMutation = useMutation({
+    mutationFn: (text: string) => ticketService.resolveTicket(ticket!.id, text),
+    onSuccess: (updated) => {
+      applyTicket(updated);
+      setResolveOpen(false);
       setSolucion('');
-      alert('Ticket marcado como resuelto exitosamente.');
-    } catch (error) {
-      console.error('Error al resolver ticket:', error);
-      alert('Error al resolver el ticket. Por favor, inténtelo de nuevo.');
-    } finally {
-      setSubmitting(false);
+      toast.success('Ticket resuelto', { description: 'El cliente verá la solución en la conversación.' });
+    },
+    onError: (error) => toast.error('No se pudo resolver el ticket', { description: errorMessage(error, 'Inténtalo de nuevo.') }),
+  });
+
+  const assignMutation = useMutation({
+    mutationFn: () => ticketService.assignOperator(ticket!.id, user!.id),
+    onSuccess: (updated) => {
+      applyTicket(updated);
+      queryClient.invalidateQueries({ queryKey: ['ticket', id] });
+      toast.success('Te asignaste este ticket');
+    },
+    onError: (error) => toast.error('No se pudo asignar', { description: errorMessage(error, 'Inténtalo de nuevo.') }),
+  });
+
+  const send = () => {
+    const text = draft.trim();
+    if (!text || !ticket || sendMutation.isPending) return;
+    sendMutation.mutate(text);
+  };
+
+  const submitResolve = () => {
+    if (solucion.trim().length < 5) {
+      setSolucionError('Describe la solución en al menos 5 caracteres.');
+      return;
     }
+    setSolucionError(null);
+    resolveMutation.mutate(solucion.trim());
   };
 
-  const handleMarkInProgress = () => {
-    handleUpdateStatus('en_progreso');
-  };
+  /* ---------------- loading / error ---------------- */
 
-  const handleMarkClosed = () => {
-    if (confirm('¿Está seguro de que desea cerrar este ticket?')) {
-      handleUpdateStatus('cerrado');
-    }
-  };
-
-  const handleReopenTicket = () => {
-    handleUpdateStatus('abierto');
-  };
-
-  const handleRequestRemoteAccess = async () => {
-    if (!ticket) return;
-    
-    try {
-      await remoteService.requestRemoteAccess(ticket.id);
-      setRemoteSessionRequested(true);
-    } catch (error) {
-      console.error('Error al solicitar acceso remoto:', error);
-    }
-  };
-
-  const handleAcceptRemoteAccess = async () => {
-    try {
-      await remoteService.acceptRemoteAccess('session-123');
-    } catch (error) {
-      console.error('Error al aceptar acceso remoto:', error);
-    }
-  };
-
-  const handleRejectRemoteAccess = () => {
-    remoteService.rejectRemoteAccess('session-123');
-    setRemoteSessionRequested(false);
-  };
-
-  const handleEndRemoteSession = () => {
-    remoteService.endRemoteSession();
-  };
-
-  const getEstadoColor = (estado: string) => {
-    switch (estado) {
-      case 'abierto': return 'bg-red-100 text-red-800';
-      case 'en_progreso': return 'bg-yellow-100 text-yellow-800';
-      case 'resuelto': return 'bg-green-100 text-green-800';
-      case 'cerrado': return 'bg-gray-100 text-gray-800';
-      default: return 'bg-gray-100 text-gray-800';
-    }
-  };
-
-  const getPrioridadColor = (prioridad: string) => {
-    switch (prioridad) {
-      case 'alta': return 'text-red-600';
-      case 'media': return 'text-yellow-600';
-      case 'baja': return 'text-green-600';
-      case 'critica': return 'text-red-800 font-bold';
-      default: return 'text-gray-600';
-    }
-  };
-
-  const formatDate = (date: string | Date) => {
-    return new Date(date).toLocaleString('es-ES', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
-
-  if (loading) {
+  if (ticketQuery.isLoading) {
     return (
-      <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-      </div>
-    );
-  }
-
-  if (error || !ticket) {
-    return (
-      <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-        <div className="flex">
-          <div className="flex-shrink-0">
-            <svg className="h-5 w-5 text-red-400" viewBox="0 0 20 20" fill="currentColor">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" />
-            </svg>
-          </div>
-          <div className="ml-3">
-            <h3 className="text-sm font-medium text-red-800">Error al cargar el ticket</h3>
-            <div className="mt-2 text-sm text-red-700">{error || 'Ticket no encontrado'}</div>
-            <div className="mt-4">
-              <button
-                onClick={() => navigate('/tickets')}
-                className="bg-red-100 hover:bg-red-200 text-red-800 px-3 py-1 rounded text-sm"
-              >
-                Volver a tickets
-              </button>
-            </div>
-          </div>
+      <div aria-busy="true">
+        <Skeleton className="mb-5 h-4 w-20" />
+        <Skeleton className="mb-3 h-5 w-48" />
+        <Skeleton className="mb-8 h-8 w-2/3" />
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <Skeleton className="h-[460px] rounded-xl" />
+          <Skeleton className="h-[320px] rounded-xl" />
         </div>
       </div>
     );
   }
+
+  if (ticketQuery.isError || !ticket) {
+    return (
+      <Card>
+        <EmptyState
+          icon={<SearchX />}
+          title="No encontramos este ticket"
+          description="Puede que no exista o que no tengas acceso a él."
+          action={
+            <div className="flex gap-2">
+              <Button variant="secondary" size="sm" onClick={() => ticketQuery.refetch()}>Reintentar</Button>
+              <Link to="/tickets" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>Volver a tickets</Link>
+            </div>
+          }
+        />
+      </Card>
+    );
+  }
+
+  const cat = CATEGORIA_META[ticket.categoria];
+  const busy = statusMutation.isPending || resolveMutation.isPending || assignMutation.isPending;
+  const canAssignSelf = staff && !ticket.operadorId && ticket.estado !== 'cerrado';
+
+  /* ---------------- actions ---------------- */
+
+  const actions = staff && (
+    <div className="flex flex-wrap items-center gap-2">
+      <RemoteConnectButton ticketId={ticket.id} disabled={ticket.estado === 'cerrado'} />
+      {ticket.estado === 'abierto' && (
+        <Button variant="secondary" leftIcon={<Play className="h-4 w-4" />} onClick={() => statusMutation.mutate('en_progreso')} disabled={busy} loading={statusMutation.isPending && statusMutation.variables === 'en_progreso'}>
+          Tomar ticket
+        </Button>
+      )}
+      {['abierto', 'en_progreso'].includes(ticket.estado) && (
+        <Button leftIcon={<CircleCheck className="h-4 w-4" />} onClick={() => setResolveOpen(true)} disabled={busy}>
+          Resolver
+        </Button>
+      )}
+      {ticket.estado === 'resuelto' && (
+        <Button variant="secondary" leftIcon={<Lock className="h-4 w-4" />} onClick={() => setCloseOpen(true)} disabled={busy}>
+          Cerrar
+        </Button>
+      )}
+      {['resuelto', 'cerrado'].includes(ticket.estado) && (
+        <Button variant="ghost" leftIcon={<RotateCcw className="h-4 w-4" />} onClick={() => statusMutation.mutate('abierto')} disabled={busy} loading={statusMutation.isPending && statusMutation.variables === 'abierto'}>
+          Reabrir
+        </Button>
+      )}
+    </div>
+  );
+
+  /* ---------------- thread ---------------- */
+
+  const clientName = ticket.cliente?.name ?? 'Cliente';
+  const openerMine = ticket.clienteId === user?.id;
 
   return (
     <div>
+      <Link to="/tickets" className="mb-4 inline-flex items-center gap-1.5 rounded-md text-[13px] text-fg-muted transition-colors hover:text-fg">
+        <ArrowLeft className="h-3.5 w-3.5" /> Tickets
+      </Link>
+
       {/* Header */}
-      <div className="mb-6">
-        <nav className="flex" aria-label="Breadcrumb">
-          <ol className="flex items-center space-x-4">
-            <li>
-              <button
-                onClick={() => navigate('/tickets')}
-                className="text-gray-400 hover:text-gray-500"
-              >
-                Tickets
-              </button>
-            </li>
-            <li>
-              <div className="flex items-center">
-                <span className="text-gray-400">→</span>
-                <span className="ml-4 text-sm font-medium text-gray-500">#{ticket.id.slice(0, 8)}</span>
-              </div>
-            </li>
-          </ol>
-        </nav>
-        <div className="mt-4 md:flex md:items-center md:justify-between">
-          <div className="flex-1 min-w-0">
-            <h2 className="text-2xl font-bold leading-7 text-gray-900 sm:text-3xl sm:truncate">
-              {ticket.titulo}
-            </h2>
-            <div className="mt-2 flex items-center space-x-4">
-              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getEstadoColor(ticket.estado)}`}>
-                {ticket.estado.replace('_', ' ')}
-              </span>
-              <span className={`text-sm font-medium ${getPrioridadColor(ticket.prioridad)}`}>
-                Prioridad {ticket.prioridad}
-              </span>
-              <span className="text-sm text-gray-500">
-                Creado {formatDate(ticket.createdAt)}
-              </span>
-            </div>
+      <div className="mb-6 flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+        <div className="min-w-0">
+          <div className="mb-2.5 flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[12.5px] text-fg-subtle">{ticketCode(ticket.id)}</span>
+            <EstadoBadge estado={ticket.estado} />
+            <PrioridadBadge prioridad={ticket.prioridad} />
           </div>
-          <div className="mt-4 flex space-x-3 md:mt-0 md:ml-4">
-            {user?.role === 'operador' && !remoteSessionActive && !remoteSessionRequested && (
-              <button
-                onClick={handleRequestRemoteAccess}
-                className="inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-              >
-                💻 Solicitar Acceso Remoto
-              </button>
-            )}
-            
-            {(user?.role === 'operador' || user?.role === 'admin') && (
-              <div className="flex space-x-2">
-                {ticket.estado === 'abierto' && (
-                  <button
-                    onClick={handleMarkInProgress}
-                    className="inline-flex items-center px-3 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-yellow-600 hover:bg-yellow-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-yellow-500"
-                  >
-                    📋 Tomar Ticket
-                  </button>
-                )}
-                
-                {['abierto', 'en_progreso'].includes(ticket.estado) && (
-                  <button
-                    onClick={() => setShowResolveModal(true)}
-                    className="inline-flex items-center px-3 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500"
-                  >
-                    ✅ Resolver
-                  </button>
-                )}
-                
-                {ticket.estado === 'resuelto' && (
-                  <button
-                    onClick={handleMarkClosed}
-                    className="inline-flex items-center px-3 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-gray-600 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-500"
-                  >
-                    🔒 Cerrar
-                  </button>
-                )}
-                
-                {['resuelto', 'cerrado'].includes(ticket.estado) && (
-                  <button
-                    onClick={handleReopenTicket}
-                    className="inline-flex items-center px-3 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-                  >
-                    🔄 Reabrir
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.025em] text-fg sm:text-[26px]">{ticket.titulo}</h1>
+          <p className="mt-1.5 text-[13.5px] text-fg-muted">
+            Abierto por <span className="text-fg">{openerMine ? 'ti' : clientName}</span> · {relativeTime(ticket.createdAt)}
+          </p>
         </div>
+        {actions}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Información del ticket */}
-        <div className="lg:col-span-1">
-          <div className="bg-white shadow rounded-lg">
-            <div className="px-4 py-5 sm:p-6">
-              <h3 className="text-lg font-medium text-gray-900 mb-4">Información del Ticket</h3>
-              <dl className="space-y-3">
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">Cliente</dt>
-                  <dd className="mt-1 flex items-center">
-                    <img className="h-6 w-6 rounded-full mr-2" src={ticket.cliente.avatar} alt="" />
-                    <span className="text-sm text-gray-900">{ticket.cliente.name}</span>
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">Operador Asignado</dt>
-                  <dd className="mt-1 flex items-center">
-                    {ticket.operador ? (
-                      <>
-                        <img className="h-6 w-6 rounded-full mr-2" src={ticket.operador.avatar} alt="" />
-                        <span className="text-sm text-gray-900">{ticket.operador.name}</span>
-                      </>
-                    ) : (
-                      <span className="text-sm text-gray-500">Sin asignar</span>
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">Categoría</dt>
-                  <dd className="mt-1 text-sm text-gray-900 capitalize">{ticket.categoria}</dd>
-                </div>
-                <div>
-                  <dt className="text-sm font-medium text-gray-500">Última Actualización</dt>
-                  <dd className="mt-1 text-sm text-gray-900">
-                    {new Date(ticket.updatedAt).toLocaleString()}
-                  </dd>
-                </div>
-              </dl>
-            </div>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        {/* Conversation */}
+        <Card className="flex min-h-[520px] flex-col overflow-hidden lg:h-[calc(100vh-15rem)]">
+          <div className="flex items-center justify-between border-b border-border px-5 py-3">
+            <h2 className="text-[14px] font-semibold text-fg">Conversación</h2>
+            <span className="text-[12px] text-fg-subtle tabular">{messages.length} {messages.length === 1 ? 'mensaje' : 'mensajes'}</span>
           </div>
 
-          {/* Solicitud de acceso remoto */}
-          {remoteSessionRequested && user?.role === 'cliente' && (
-            <div className="mt-6 bg-blue-50 border border-blue-200 rounded-lg">
-              <div className="px-4 py-5 sm:p-6">
-                <h3 className="text-lg font-medium text-blue-900 mb-2">
-                  🔐 Solicitud de Acceso Remoto
-                </h3>
-                <p className="text-sm text-blue-700 mb-4">
-                  El operador ha solicitado acceso a tu pantalla para resolver el problema más rápidamente.
-                </p>
-                <div className="flex space-x-3">
-                  <button
-                    onClick={handleAcceptRemoteAccess}
-                    className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm hover:bg-blue-700"
-                  >
-                    Aceptar
-                  </button>
-                  <button
-                    onClick={handleRejectRemoteAccess}
-                    className="bg-gray-300 text-gray-700 px-4 py-2 rounded-md text-sm hover:bg-gray-400"
-                  >
-                    Rechazar
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5" aria-live="polite">
+            <ul>
+              {/* The original report opens the thread */}
+              <Bubble name={clientName} avatar={ticket.cliente?.avatar} time={ticket.createdAt} mine={openerMine} staff={false} grouped={false}>
+                <span className="mb-1 block text-[11.5px] font-medium opacity-70">Reporte inicial</span>
+                {ticket.descripcion}
+              </Bubble>
 
-          {/* Control Remoto Tauri */}
-          <div className="mt-6">
-            {user?.role === 'cliente' ? (
-              <RemoteClient 
-                ticketId={ticket.id}
-                onSessionStart={() => setRemoteSessionActive(true)}
-                onSessionEnd={() => setRemoteSessionActive(false)}
-              />
-            ) : user?.role === 'operador' || user?.role === 'admin' ? (
-              <RemoteAdmin 
-                ticketId={ticket.id}
-                onSessionEnd={() => setRemoteSessionActive(false)}
-              />
-            ) : null}
-          </div>
-        </div>
+              {messagesQuery.isLoading &&
+                [0, 1].map((i) => (
+                  <li key={i} className={cn('mt-4 flex gap-2.5', i % 2 && 'flex-row-reverse')}>
+                    <Skeleton className="h-7 w-7 rounded-full" />
+                    <Skeleton className="h-14 w-2/5 rounded-2xl" />
+                  </li>
+                ))}
 
-        {/* Chat */}
-        <div className="lg:col-span-2">
-          <div className="bg-white shadow rounded-lg flex flex-col h-96">
-            {/* Header del chat */}
-            <div className="px-4 py-3 border-b border-gray-200">
-              <h3 className="text-lg font-medium text-gray-900">Conversación</h3>
-            </div>
-
-            {/* Mensajes */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {messages.map((mensaje) => (
-                <div
-                  key={mensaje.id}
-                  className={`flex ${mensaje.esOperador ? 'justify-start' : 'justify-end'}`}
-                >
-                  <div
-                    className={`max-w-xs lg:max-w-md px-4 py-2 rounded-lg ${
-                      mensaje.esOperador
-                        ? 'bg-gray-100 text-gray-900'
-                        : 'bg-blue-600 text-white'
-                    }`}
+              {messages.map((m, i) => {
+                const prev = i > 0 ? messages[i - 1] : null;
+                const grouped =
+                  !!prev && prev.autorId === m.autorId && new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() < 5 * 60 * 1000;
+                return (
+                  <Bubble
+                    key={m.id}
+                    name={authorName(m)}
+                    avatar={m.autor?.avatar}
+                    time={m.createdAt}
+                    mine={m.autorId === user?.id}
+                    staff={m.esOperador}
+                    grouped={grouped}
                   >
-                    <div className="flex items-center mb-1">
-                      <span className="text-xs font-medium opacity-75">
-                        {typeof mensaje.autor === 'string' ? mensaje.autor : mensaje.autor?.name || 'Usuario'}
-                      </span>
-                      <span className="text-xs opacity-50 ml-2">
-                        {new Date(mensaje.createdAt).toLocaleTimeString()}
-                      </span>
+                    {m.contenido}
+                  </Bubble>
+                );
+              })}
+
+              <AnimatePresence>
+                {ticket.solucion && (
+                  <motion.li initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="mt-6">
+                    <div className="rounded-xl border border-success/30 bg-success/[0.07] px-4 py-3.5">
+                      <p className="flex items-center gap-2 text-[13px] font-semibold text-success">
+                        <CircleCheck className="h-4 w-4" aria-hidden /> Solución aplicada
+                      </p>
+                      <p className="mt-1.5 whitespace-pre-wrap text-[13.5px] leading-relaxed text-fg">{ticket.solucion}</p>
                     </div>
-                    <p className="text-sm">{mensaje.contenido}</p>
-                  </div>
-                </div>
-              ))}
-              <div ref={messagesEndRef} />
-            </div>
+                  </motion.li>
+                )}
+              </AnimatePresence>
+            </ul>
 
-            {/* Input para nuevo mensaje */}
-            <div className="px-4 py-3 border-t border-gray-200">
-              <div className="flex space-x-3">
-                <input
-                  type="text"
-                  value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
-                  placeholder="Escribe tu mensaje..."
-                  className="flex-1 border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  onKeyPress={(e) => {
-                    if (e.key === 'Enter') {
-                      handleSendMessage();
-                    }
-                  }}
-                />
-                <button
-                  onClick={handleSendMessage}
-                  disabled={!newMessage.trim()}
-                  className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  Enviar
-                </button>
-              </div>
-            </div>
+            {!messagesQuery.isLoading && messages.length === 0 && !ticket.solucion && (
+              <p className="mt-8 flex items-center justify-center gap-2 text-center text-[12.5px] text-fg-subtle">
+                <Hand className="h-3.5 w-3.5" aria-hidden />
+                {staff ? 'Saluda al cliente y cuéntale el siguiente paso.' : 'El equipo de soporte responderá aquí.'}
+              </p>
+            )}
+            <div ref={endRef} />
           </div>
 
-          {/* Descripción del problema */}
-          <div className="mt-6 bg-white shadow rounded-lg">
-            <div className="px-4 py-5 sm:p-6">
-              <h3 className="text-lg font-medium text-gray-900 mb-3">Descripción del Problema</h3>
-              <p className="text-sm text-gray-700">{ticket.descripcion}</p>
+          {/* Composer */}
+          <div className="border-t border-border p-3">
+            <div className="flex items-end gap-2 rounded-xl border border-border bg-surface-2 p-1.5 pl-3.5 transition-[border-color,box-shadow] focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent/20">
+              <label htmlFor="composer" className="sr-only">Escribe un mensaje</label>
+              <textarea
+                id="composer"
+                ref={composerRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+                placeholder={staff ? 'Responde al cliente…' : 'Escribe un mensaje al equipo de soporte…'}
+                className="max-h-[200px] min-h-[36px] flex-1 resize-none bg-transparent py-2 text-[13.5px] leading-relaxed text-fg placeholder:text-fg-subtle focus:outline-none"
+              />
+              <Button size="icon" onClick={send} disabled={!draft.trim()} loading={sendMutation.isPending} aria-label="Enviar mensaje">
+                {!sendMutation.isPending && <ArrowUp className="h-4 w-4" />}
+              </Button>
             </div>
+            <p className="mt-1.5 px-1 text-[11.5px] text-fg-subtle">Enter para enviar · Shift + Enter para nueva línea</p>
           </div>
+        </Card>
 
-          {/* Solución del problema (si existe) */}
-          {ticket.solucion && (
-            <div className="mt-6 bg-green-50 border border-green-200 rounded-lg">
-              <div className="px-4 py-5 sm:p-6">
-                <h3 className="text-lg font-medium text-green-900 mb-3">✅ Solución Aplicada</h3>
-                <p className="text-sm text-green-700">{ticket.solucion}</p>
-              </div>
-            </div>
+        {/* Sidebar */}
+        <aside className="flex flex-col gap-4">
+          <Card className="p-4">
+            <StatusTrack estado={ticket.estado} />
+          </Card>
+
+          <Card className="p-4">
+            <h2 className="mb-2 text-[13px] font-semibold text-fg">Detalles</h2>
+            <dl className="divide-y divide-border">
+              <MetaRow label="Categoría">
+                {cat && <cat.icon className="h-3.5 w-3.5 text-fg-subtle" aria-hidden />}
+                {cat?.label ?? ticket.categoria}
+              </MetaRow>
+              <MetaRow label="Prioridad">
+                <PrioridadBadge prioridad={ticket.prioridad} bare />
+              </MetaRow>
+              <MetaRow label="Cliente">
+                <Avatar name={clientName} src={ticket.cliente?.avatar} size="xs" />
+                <span className="truncate">{clientName}</span>
+              </MetaRow>
+              <MetaRow label="Operador">
+                {ticket.operador ? (
+                  <>
+                    <Avatar name={ticket.operador.name} src={ticket.operador.avatar} size="xs" />
+                    <span className="truncate">{ticket.operador.name}</span>
+                  </>
+                ) : (
+                  <span className="text-fg-subtle">Sin asignar</span>
+                )}
+              </MetaRow>
+              <MetaRow label="Creado">
+                <span title={formatDateTime(ticket.createdAt)}>{relativeTime(ticket.createdAt)}</span>
+              </MetaRow>
+              <MetaRow label="Actualizado">
+                <span title={formatDateTime(ticket.updatedAt)}>{relativeTime(ticket.updatedAt)}</span>
+              </MetaRow>
+            </dl>
+            {canAssignSelf && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3 w-full"
+                leftIcon={<UserRoundPlus className="h-4 w-4" />}
+                onClick={() => assignMutation.mutate()}
+                loading={assignMutation.isPending}
+              >
+                Asignármelo
+              </Button>
+            )}
+          </Card>
+
+          {!staff && ticket.estado !== 'cerrado' && (
+            <Card className="p-4">
+              <p className="text-[13px] font-medium text-fg">¿Necesitan ver tu pantalla?</p>
+              <p className="mt-1 text-[12.5px] leading-relaxed text-fg-muted">
+                Si el operador inicia una sesión remota, verás una solicitud para aceptarla o rechazarla. Nadie se conecta sin tu permiso.
+              </p>
+            </Card>
           )}
-        </div>
+        </aside>
       </div>
 
-      {/* Modal para resolver ticket */}
-      {showResolveModal && (
-        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50">
-          <div className="relative top-20 mx-auto p-5 border w-96 shadow-lg rounded-md bg-white">
-            <div className="mt-3">
-              <h3 className="text-lg font-medium text-gray-900 mb-4">
-                ✅ Resolver Ticket
-              </h3>
-              <p className="text-sm text-gray-600 mb-4">
-                Describe la solución aplicada para resolver este problema:
-              </p>
-              <textarea
-                value={solucion}
-                onChange={(e) => setSolucion(e.target.value)}
-                placeholder="Escribe la solución del problema..."
-                className="w-full h-32 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 resize-none"
-                disabled={submitting}
-              />
-              <div className="flex justify-end space-x-3 mt-4">
-                <button
-                  onClick={() => {
-                    setShowResolveModal(false);
-                    setSolucion('');
-                  }}
-                  disabled={submitting}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-200 hover:bg-gray-300 rounded-md disabled:opacity-50"
-                >
-                  Cancelar
-                </button>
-                <button
-                  onClick={handleResolveTicket}
-                  disabled={!solucion.trim() || submitting}
-                  className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {submitting ? 'Resolviendo...' : 'Resolver Ticket'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Resolve dialog */}
+      <Dialog
+        open={resolveOpen}
+        onClose={() => !resolveMutation.isPending && setResolveOpen(false)}
+        title="Resolver ticket"
+        description="Explica qué hiciste. El cliente verá esta solución en la conversación."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setResolveOpen(false)} disabled={resolveMutation.isPending}>Cancelar</Button>
+            <Button onClick={submitResolve} loading={resolveMutation.isPending} leftIcon={<CircleCheck className="h-4 w-4" />}>
+              Marcar como resuelto
+            </Button>
+          </>
+        }
+      >
+        <Label htmlFor="solucion">Solución</Label>
+        <Textarea
+          id="solucion"
+          data-autofocus
+          rows={5}
+          value={solucion}
+          onChange={(e) => setSolucion(e.target.value)}
+          placeholder="Ej. Reinstalé el cliente VPN y actualicé el certificado del equipo."
+          invalid={!!solucionError}
+          aria-describedby={solucionError ? 'solucion-error' : undefined}
+          disabled={resolveMutation.isPending}
+        />
+        <FieldError id="solucion-error">{solucionError}</FieldError>
+      </Dialog>
+
+      {/* Close confirm */}
+      <Dialog
+        open={closeOpen}
+        onClose={() => setCloseOpen(false)}
+        size="sm"
+        title="¿Cerrar este ticket?"
+        description="Se archivará como terminado. Podrás reabrirlo más adelante si hace falta."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCloseOpen(false)} data-autofocus>Cancelar</Button>
+            <Button
+              variant="secondary"
+              leftIcon={<Lock className="h-4 w-4" />}
+              loading={statusMutation.isPending}
+              onClick={() => statusMutation.mutate('cerrado', { onSuccess: () => setCloseOpen(false) })}
+            >
+              Cerrar ticket
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 };
 
-export default TicketDetailPage; 
+export default TicketDetailPage;

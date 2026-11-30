@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { getJwtSecret } from '../../config/jwt-secret';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { UsersModule } from '../users/users.module';
@@ -17,7 +18,7 @@ import { User } from '../../entities/user.entity';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       useFactory: async (configService: ConfigService) => ({
-        secret: configService.get<string>('JWT_SECRET') || 'tu_jwt_secret_super_seguro_2024',
+        secret: getJwtSecret(configService.get<string>('JWT_SECRET')),
         signOptions: { expiresIn: '24h' },
       }),
       inject: [ConfigService],

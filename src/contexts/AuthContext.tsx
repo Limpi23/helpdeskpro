@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { User } from '../types';
 import { authService } from '../services/authService';
 
@@ -26,91 +26,50 @@ interface AuthProviderProps {
 
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  // `loading` only covers the initial session restore, so login screens keep their own state.
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    console.log('🔄 AuthProvider - Inicializando...');
-    initializeAuth();
+    let cancelled = false;
+    (async () => {
+      try {
+        if (authService.isAuthenticated()) {
+          const isValid = await authService.verifyCurrentToken();
+          if (isValid) {
+            const userData = await authService.getProfile();
+            if (!cancelled) setUser(userData);
+          } else {
+            await authService.logout();
+          }
+        }
+      } catch {
+        await authService.logout();
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const initializeAuth = async () => {
-    console.log('🔍 AuthProvider - Verificando autenticación existente...');
+  const login = useCallback(async (token: string) => {
+    const userData = await authService.validateToken(token);
+    setUser(userData);
+  }, []);
+
+  const logout = useCallback(async () => {
     try {
-      // Verificar si hay token guardado
-      if (authService.isAuthenticated()) {
-        console.log('🎫 AuthProvider - Token encontrado en localStorage');
-        // Verificar si el token es válido
-        const isValid = await authService.verifyCurrentToken();
-        if (isValid) {
-          console.log('✅ AuthProvider - Token válido, obteniendo perfil...');
-          // Obtener datos del usuario
-          const userData = await authService.getProfile();
-          console.log('👤 AuthProvider - Perfil obtenido:', userData);
-          setUser(userData);
-        } else {
-          console.log('❌ AuthProvider - Token inválido, limpiando...');
-          // Token inválido, limpiar
-          await authService.logout();
-        }
-      } else {
-        console.log('ℹ️ AuthProvider - No hay token en localStorage');
-      }
-    } catch (error) {
-      console.error('❌ AuthProvider - Error inicializando autenticación:', error);
       await authService.logout();
     } finally {
-      console.log('🏁 AuthProvider - Inicialización completada');
-      setLoading(false);
-    }
-  };
-
-  const login = async (token: string) => {
-    console.log('🔑 AuthContext - Iniciando login con token:', token.substring(0, 20) + '...');
-    setLoading(true);
-    try {
-      const userData = await authService.validateToken(token);
-      console.log('👤 AuthContext - Usuario autenticado:', userData);
-      setUser(userData);
-      console.log('✅ AuthContext - Login completado, usuario establecido');
-    } catch (error) {
-      console.error('❌ AuthContext - Error durante login:', error);
-      throw error;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const logout = async () => {
-    console.log('👋 AuthContext - Iniciando logout...');
-    setLoading(true);
-    try {
-      await authService.logout();
       setUser(null);
-      console.log('✅ AuthContext - Logout completado');
-    } catch (error) {
-      console.error('❌ AuthContext - Error durante logout:', error);
-    } finally {
-      setLoading(false);
     }
-  };
+  }, []);
 
-  const value: AuthContextType = {
-    user,
-    loading,
-    login,
-    logout,
-    isAuthenticated: !!user,
-  };
-
-  console.log('🔍 AuthContext - Estado actual:', {
-    user: user ? `${user.name} (${user.email})` : null,
-    loading,
-    isAuthenticated: !!user
-  });
-
-  return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo<AuthContextType>(
+    () => ({ user, loading, login, logout, isAuthenticated: !!user }),
+    [user, loading, login, logout],
   );
-}; 
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+};

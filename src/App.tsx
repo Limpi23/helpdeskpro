@@ -1,116 +1,111 @@
-import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import React, { Suspense, lazy } from 'react';
+import { BrowserRouter as Router, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { ThemeProvider, useTheme } from './contexts/ThemeContext';
+import { RemoteSessionProvider } from './components/RemoteControl';
+import Layout from './components/layout/Layout';
+import { FullScreenLoader } from './components/layout/FullScreenLoader';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
 import TicketsPage from './pages/TicketsPage';
 import CreateTicketPage from './pages/CreateTicketPage';
 import TicketDetailPage from './pages/TicketDetailPage';
-import Layout from './components/Layout';
-import './App.css';
+import ComingSoonPage from './pages/ComingSoonPage';
 
-// Crear cliente de React Query
+const RemoteViewerPage = lazy(() => import('./pages/RemoteViewerPage'));
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 5 * 60 * 1000, // 5 minutos
+      staleTime: 30 * 1000,
       refetchOnWindowFocus: false,
+      retry: 1,
     },
   },
 });
 
-// Componente para rutas protegidas
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, loading } = useAuth();
-
-  console.log('🔒 ProtectedRoute - Estado:', { isAuthenticated, loading });
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-blue-600"></div>
-      </div>
-    );
-  }
-
-  if (isAuthenticated) {
-    console.log('✅ ProtectedRoute - Usuario autenticado, permitiendo acceso');
-    return <>{children}</>;
-  } else {
-    console.log('❌ ProtectedRoute - Usuario no autenticado, redirigiendo al login');
-    return <Navigate to="/login" replace />;
-  }
+  if (loading) return <FullScreenLoader label="Verificando sesión…" />;
+  return isAuthenticated ? <>{children}</> : <Navigate to="/login" replace />;
 };
 
-// Componente para redirigir usuarios logueados
 const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, loading } = useAuth();
-
-  console.log('🚪 PublicRoute - Estado:', { isAuthenticated, loading });
-
-  if (loading) {
-  return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-blue-600"></div>
-      </div>
-    );
-  }
-
-  if (isAuthenticated) {
-    console.log('✅ PublicRoute - Usuario autenticado, redirigiendo al dashboard');
-    return <Navigate to="/dashboard" replace />;
-  } else {
-    console.log('❌ PublicRoute - Usuario no autenticado, mostrando página pública');
-  }
-
-  return <>{children}</>;
+  if (loading) return <FullScreenLoader label="Verificando sesión…" />;
+  return isAuthenticated ? <Navigate to="/dashboard" replace /> : <>{children}</>;
 };
 
-const AppRoutes: React.FC = () => {
+const AppRoutes: React.FC = () => (
+  <Routes>
+    <Route
+      path="/login"
+      element={
+        <PublicRoute>
+          <LoginPage />
+        </PublicRoute>
+      }
+    />
+    {/* Remote viewer runs full-window, without the app shell */}
+    <Route
+      path="/remote/:sessionId"
+      element={
+        <ProtectedRoute>
+          <Suspense fallback={<FullScreenLoader label="Abriendo sesión remota…" />}>
+            <RemoteViewerPage />
+          </Suspense>
+        </ProtectedRoute>
+      }
+    />
+    <Route
+      path="/"
+      element={
+        <ProtectedRoute>
+          <Layout />
+        </ProtectedRoute>
+      }
+    >
+      <Route index element={<Navigate to="/dashboard" replace />} />
+      <Route path="dashboard" element={<DashboardPage />} />
+      <Route path="tickets" element={<TicketsPage />} />
+      <Route path="tickets/new" element={<CreateTicketPage />} />
+      <Route path="tickets/:id" element={<TicketDetailPage />} />
+      <Route path="admin/tickets" element={<TicketsPage />} />
+      <Route path="admin/users" element={<ComingSoonPage kind="usuarios" />} />
+      <Route path="admin/reports" element={<ComingSoonPage kind="reportes" />} />
+    </Route>
+    <Route path="*" element={<Navigate to="/login" replace />} />
+  </Routes>
+);
+
+const ThemedToaster: React.FC = () => {
+  const { theme } = useTheme();
   return (
-    <Router>
-      <Routes>
-        <Route
-          path="/login"
-          element={
-            <PublicRoute>
-              <LoginPage />
-            </PublicRoute>
-          }
-        />
-        <Route
-          path="/"
-          element={
-            <ProtectedRoute>
-              <Layout />
-            </ProtectedRoute>
-          }
-      >
-          <Route index element={<Navigate to="/dashboard" replace />} />
-          <Route path="dashboard" element={<DashboardPage />} />
-          <Route path="tickets" element={<TicketsPage />} />
-          <Route path="tickets/new" element={<CreateTicketPage />} />
-          <Route path="tickets/:id" element={<TicketDetailPage />} />
-          {/* Rutas administrativas */}
-          <Route path="admin/tickets" element={<TicketsPage />} />
-          <Route path="admin/users" element={<div className="p-8 text-center text-gray-500">Panel de Usuarios (Próximamente)</div>} />
-          <Route path="admin/reports" element={<div className="p-8 text-center text-gray-500">Panel de Reportes (Próximamente)</div>} />
-        </Route>
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
-    </Router>
+    <Toaster
+      richColors
+      theme={theme}
+      position="bottom-right"
+      closeButton
+      toastOptions={{ style: { fontFamily: 'inherit' } }}
+    />
   );
 };
 
-const App: React.FC = () => {
-  return (
+const App: React.FC = () => (
+  <ThemeProvider>
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <AppRoutes />
+        <Router>
+          <RemoteSessionProvider>
+            <AppRoutes />
+          </RemoteSessionProvider>
+        </Router>
       </AuthProvider>
+      <ThemedToaster />
     </QueryClientProvider>
-  );
-};
+  </ThemeProvider>
+);
 
 export default App;

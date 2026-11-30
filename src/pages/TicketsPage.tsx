@@ -1,340 +1,239 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { Inbox, Plus, RotateCcw, Search, SearchX, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
-import { ClientOnly, StaffOnly } from '../components/RoleGuard';
 import { ticketService } from '../services/ticketService';
-import { Ticket } from '../types';
+import { Button, Card, EmptyState, Input, Kbd, Select, Tabs, buttonVariants } from '../components/ui';
+import { PageHeader } from '../components/layout/PageHeader';
+import { TicketRow, TicketRowSkeleton } from '../components/TicketRow';
+import { CATEGORIAS, CATEGORIA_META, ESTADOS, ESTADO_LABEL, PRIORIDADES, PRIORIDAD_LABEL, PRIORIDAD_LEVEL, type Estado } from '../lib/ticketMeta';
+
+type EstadoFilter = 'todos' | Estado;
+type Orden = 'recientes' | 'actualizados' | 'prioridad';
+
+function normalize(s: string) {
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
 
 const TicketsPage: React.FC = () => {
   const { user } = useAuth();
-  const { isAdmin, isOperator, isClient } = usePermissions();
+  const { isClient, isOperator } = usePermissions();
   const location = useLocation();
-  const [filterEstado, setFilterEstado] = useState('todos');
-  const [filterPrioridad, setFilterPrioridad] = useState('todas');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  // Determinar si estamos en vista administrativa
+  const [params, setParams] = useSearchParams();
   const isAdminView = location.pathname.startsWith('/admin');
+  const searchRef = useRef<HTMLInputElement>(null);
 
+  const estadoParam = params.get('estado');
+  const filterEstado: EstadoFilter = ESTADOS.includes(estadoParam as Estado) ? (estadoParam as Estado) : 'todos';
+  const [filterPrioridad, setFilterPrioridad] = useState('todas');
+  const [filterCategoria, setFilterCategoria] = useState('todas');
+  const [orden, setOrden] = useState<Orden>('recientes');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const { data: tickets = [], isLoading, isError, refetch } = useQuery({
+    queryKey: ['tickets'],
+    queryFn: () => ticketService.getTickets(),
+  });
+
+  // "/" focuses search, like most dense tools.
   useEffect(() => {
-    const fetchTickets = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const fetchedTickets = await ticketService.getTickets();
-        setTickets(fetchedTickets);
-      } catch (err) {
-        console.error('Error al cargar tickets:', err);
-        setError('Error al cargar los tickets. Por favor, inténtelo de nuevo.');
-      } finally {
-        setLoading(false);
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) && !t.isContentEditable) {
+        e.preventDefault();
+        searchRef.current?.focus();
       }
     };
-
-    fetchTickets();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Función para obtener título y descripción según rol y vista
-  const getPageInfo = () => {
-    if (isAdminView) {
-      return {
-        title: 'Gestión de Tickets',
-        description: 'Administra y supervisa todos los tickets del sistema',
-        showNewButton: false
-      };
-    } else if (isClient()) {
-      return {
-        title: 'Mis Tickets',
-        description: 'Gestiona tus solicitudes de soporte',
-        showNewButton: true
-      };
-    } else {
-      return {
-        title: 'Tickets Asignados',
-        description: 'Tickets asignados para resolver',
-        showNewButton: false
-      };
-    }
+  const setEstado = (value: EstadoFilter) => {
+    const next = new URLSearchParams(params);
+    if (value === 'todos') next.delete('estado');
+    else next.set('estado', value);
+    setParams(next, { replace: true });
   };
 
-  const getEstadoColor = (estado: string) => {
-    switch (estado) {
-      case 'abierto': return 'bg-red-100 text-red-800';
-      case 'en_progreso': return 'bg-yellow-100 text-yellow-800';
-      case 'resuelto': return 'bg-green-100 text-green-800';
-      case 'cerrado': return 'bg-gray-100 text-gray-800';
-      default: return 'bg-gray-100 text-gray-800';
-    }
-  };
+  const pageInfo = isAdminView
+    ? { title: 'Todos los tickets', description: 'Supervisa y gestiona cada solicitud del sistema.' }
+    : isClient()
+      ? { title: 'Mis tickets', description: 'Sigue el estado de tus solicitudes de soporte.' }
+      : { title: 'Tickets', description: 'Asignados a ti y pendientes de asignar.' };
 
-  const getPrioridadColor = (prioridad: string) => {
-    switch (prioridad) {
-      case 'alta': return 'text-red-600';
-      case 'media': return 'text-yellow-600';
-      case 'baja': return 'text-green-600';
-      case 'critica': return 'text-red-800 font-bold';
-      default: return 'text-gray-600';
-    }
-  };
+  // Same role scoping as before: clients see their own; operators (outside admin view) see theirs + unassigned.
+  const scoped = useMemo(() => {
+    if (isClient()) return tickets.filter((t) => t.clienteId === user?.id);
+    if (isOperator() && !isAdminView) return tickets.filter((t) => t.operadorId === user?.id || !t.operadorId);
+    return tickets;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tickets, user?.id, user?.role, isAdminView]);
 
-  const getCategoriaIcon = (categoria: string) => {
-    switch (categoria) {
-      case 'software': return '💻';
-      case 'hardware': return '🖥️';
-      case 'red': return '🌐';
-      case 'tecnico': return '🔧';
-      case 'otro': return '📋';
-      default: return '📋';
-    }
-  };
-
-  const formatDate = (date: string | Date) => {
-    return new Date(date).toLocaleDateString('es-ES', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric'
+  const counts = useMemo(() => {
+    const c: Record<EstadoFilter, number> = { todos: scoped.length, abierto: 0, en_progreso: 0, resuelto: 0, cerrado: 0 };
+    scoped.forEach((t) => {
+      if (t.estado in c) c[t.estado] += 1;
     });
-  };
+    return c;
+  }, [scoped]);
 
-  // Filtrar tickets según rol
-  const getFilteredTickets = () => {
-    let filteredByRole = tickets;
-    
-    // Para clientes, mostrar solo sus tickets
-    if (isClient()) {
-      filteredByRole = tickets.filter(ticket => ticket.clienteId === user?.id);
-    }
-    // Para operadores, mostrar tickets asignados o sin asignar
-    else if (isOperator() && !isAdminView) {
-      filteredByRole = tickets.filter(ticket => 
-        ticket.operadorId === user?.id || ticket.operadorId === null
-      );
-    }
-    // Para admin en vista administrativa, mostrar todos
-
-    // Aplicar filtros de búsqueda
-    return filteredByRole.filter(ticket => {
-      const matchesEstado = filterEstado === 'todos' || ticket.estado === filterEstado;
-      const matchesPrioridad = filterPrioridad === 'todas' || ticket.prioridad === filterPrioridad;
-      const matchesSearch = ticket.titulo.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                           ticket.descripcion.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                           (ticket.cliente?.name || '').toLowerCase().includes(searchTerm.toLowerCase());
-      
-      return matchesEstado && matchesPrioridad && matchesSearch;
+  const filtered = useMemo(() => {
+    const q = normalize(searchTerm.trim());
+    const list = scoped.filter((t) => {
+      if (filterEstado !== 'todos' && t.estado !== filterEstado) return false;
+      if (filterPrioridad !== 'todas' && t.prioridad !== filterPrioridad) return false;
+      if (filterCategoria !== 'todas' && t.categoria !== filterCategoria) return false;
+      if (!q) return true;
+      return normalize(`${t.titulo} ${t.descripcion} ${t.cliente?.name ?? ''} ${t.id}`).includes(q);
     });
+    const time = (d: Date | string) => new Date(d).getTime();
+    return list.sort((a, b) => {
+      if (orden === 'prioridad') return PRIORIDAD_LEVEL[b.prioridad] - PRIORIDAD_LEVEL[a.prioridad] || time(b.createdAt) - time(a.createdAt);
+      if (orden === 'actualizados') return time(b.updatedAt) - time(a.updatedAt);
+      return time(b.createdAt) - time(a.createdAt);
+    });
+  }, [scoped, filterEstado, filterPrioridad, filterCategoria, searchTerm, orden]);
+
+  const hasFilters = filterEstado !== 'todos' || filterPrioridad !== 'todas' || filterCategoria !== 'todas' || searchTerm !== '';
+  const clearFilters = () => {
+    setEstado('todos');
+    setFilterPrioridad('todas');
+    setFilterCategoria('todas');
+    setSearchTerm('');
   };
 
-  const filteredTickets = getFilteredTickets();
-  const pageInfo = getPageInfo();
-
-  if (loading) {
-    return (
-      <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-        <div className="flex">
-          <div className="flex-shrink-0">
-            <svg className="h-5 w-5 text-red-400" viewBox="0 0 20 20" fill="currentColor">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" />
-            </svg>
-          </div>
-          <div className="ml-3">
-            <h3 className="text-sm font-medium text-red-800">Error al cargar datos</h3>
-            <div className="mt-2 text-sm text-red-700">{error}</div>
-            <div className="mt-4">
-              <button
-                onClick={() => window.location.reload()}
-                className="bg-red-100 hover:bg-red-200 text-red-800 px-3 py-1 rounded text-sm"
-              >
-                Intentar de nuevo
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const showPeople = !isClient();
 
   return (
     <div>
-      {/* Header */}
-      <div className="md:flex md:items-center md:justify-between">
-        <div className="flex-1 min-w-0">
-          <h2 className="text-2xl font-bold leading-7 text-gray-900 sm:text-3xl sm:truncate">
-            {pageInfo.title}
-          </h2>
-          <p className="mt-1 text-sm text-gray-500">
-            {pageInfo.description}
-          </p>
+      <PageHeader
+        title={pageInfo.title}
+        description={pageInfo.description}
+        actions={
+          <Link to="/tickets/new" className={buttonVariants({ variant: isClient() ? 'primary' : 'secondary' })}>
+            <Plus className="h-4 w-4" /> Nuevo ticket
+          </Link>
+        }
+      />
+
+      <div className="mb-3 overflow-x-auto pb-1">
+        <Tabs<EstadoFilter>
+          label="Filtrar por estado"
+          value={filterEstado}
+          onChange={setEstado}
+          controls="lista-tickets"
+          items={[
+            { value: 'todos', label: 'Todos', count: isLoading ? undefined : counts.todos },
+            ...ESTADOS.map((e) => ({ value: e, label: ESTADO_LABEL[e], count: isLoading ? undefined : counts[e] })),
+          ]}
+        />
+      </div>
+
+      <Card className="overflow-hidden">
+        {/* Filter bar */}
+        <div className="flex flex-col gap-2 border-b border-border p-3 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Input
+              ref={searchRef}
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Buscar por título, descripción, cliente o código…"
+              leftIcon={<Search />}
+              aria-label="Buscar tickets"
+              className="h-9 pr-16"
+            />
+            <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2">
+              {searchTerm ? null : <Kbd>/</Kbd>}
+            </span>
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-fg-subtle hover:text-fg"
+                aria-label="Limpiar búsqueda"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-2 sm:flex">
+            <Select value={filterPrioridad} onChange={(e) => setFilterPrioridad(e.target.value)} aria-label="Prioridad" className="h-9 sm:w-[150px]">
+              <option value="todas">Toda prioridad</option>
+              {PRIORIDADES.map((p) => (
+                <option key={p} value={p}>{PRIORIDAD_LABEL[p]}</option>
+              ))}
+            </Select>
+            <Select value={filterCategoria} onChange={(e) => setFilterCategoria(e.target.value)} aria-label="Categoría" className="h-9 sm:w-[160px]">
+              <option value="todas">Toda categoría</option>
+              {CATEGORIAS.map((c) => (
+                <option key={c} value={c}>{CATEGORIA_META[c].label}</option>
+              ))}
+            </Select>
+            <Select value={orden} onChange={(e) => setOrden(e.target.value as Orden)} aria-label="Ordenar" className="h-9 sm:w-[160px]">
+              <option value="recientes">Más recientes</option>
+              <option value="actualizados">Última actividad</option>
+              <option value="prioridad">Mayor prioridad</option>
+            </Select>
+          </div>
         </div>
-        <div className="mt-4 flex md:mt-0 md:ml-4">
-          {pageInfo.showNewButton && (
-            <Link
-              to="/tickets/new"
-              className="inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-            >
-              ➕ Nuevo Ticket
-            </Link>
+
+        {/* Column header */}
+        <div className="hidden grid-cols-[auto_minmax(0,1fr)_132px_104px_120px] gap-x-3 border-b border-border bg-surface-2/40 px-4 py-2 text-[12px] font-medium text-fg-subtle md:grid">
+          <span className="w-2" />
+          <span>Ticket</span>
+          <span>Estado</span>
+          <span>Prioridad</span>
+          <span className="text-right">Actividad</span>
+        </div>
+
+        <div id="lista-tickets" role="tabpanel" aria-busy={isLoading} className="divide-y divide-border">
+          {isLoading && Array.from({ length: 8 }).map((_, i) => <TicketRowSkeleton key={i} />)}
+
+          {isError && (
+            <EmptyState
+              icon={<RotateCcw />}
+              title="No pudimos cargar los tickets"
+              description="El servidor no respondió. Revisa la conexión y vuelve a intentarlo."
+              action={<Button variant="secondary" size="sm" onClick={() => refetch()}>Reintentar</Button>}
+            />
           )}
-        </div>
-      </div>
 
-      {/* Filtros y búsqueda */}
-      <div className="mt-6 bg-white shadow rounded-lg">
-        <div className="px-4 py-5 sm:p-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-            {/* Búsqueda */}
-            <div className="sm:col-span-2">
-              <label htmlFor="search" className="block text-sm font-medium text-gray-700">
-                Buscar tickets
-              </label>
-              <input
-                type="text"
-                id="search"
-                className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
-                placeholder="Buscar por título, descripción o cliente..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+          {!isLoading && !isError && filtered.map((t) => <TicketRow key={t.id} ticket={t} showClient={showPeople} showOperator={showPeople} />)}
+
+          {!isLoading && !isError && filtered.length === 0 &&
+            (hasFilters ? (
+              <EmptyState
+                icon={<SearchX />}
+                title="Ningún ticket coincide"
+                description="Prueba con otra búsqueda o quita algunos filtros."
+                action={<Button variant="secondary" size="sm" onClick={clearFilters}>Quitar filtros</Button>}
               />
-            </div>
-
-            {/* Filtro por estado */}
-            <div>
-              <label htmlFor="estado" className="block text-sm font-medium text-gray-700">
-                Estado
-              </label>
-              <select
-                id="estado"
-                className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
-                value={filterEstado}
-                onChange={(e) => setFilterEstado(e.target.value)}
-              >
-                <option value="todos">Todos</option>
-                <option value="abierto">Abierto</option>
-                <option value="en_progreso">En Progreso</option>
-                <option value="resuelto">Resuelto</option>
-                <option value="cerrado">Cerrado</option>
-              </select>
-            </div>
-
-            {/* Filtro por prioridad */}
-            <div>
-              <label htmlFor="prioridad" className="block text-sm font-medium text-gray-700">
-                Prioridad
-              </label>
-              <select
-                id="prioridad"
-                className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
-                value={filterPrioridad}
-                onChange={(e) => setFilterPrioridad(e.target.value)}
-              >
-                <option value="todas">Todas</option>
-                <option value="critica">Crítica</option>
-                <option value="alta">Alta</option>
-                <option value="media">Media</option>
-                <option value="baja">Baja</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Estadísticas de filtros */}
-          <div className="mt-4 flex items-center justify-between">
-            <div className="text-sm text-gray-500">
-              Mostrando {filteredTickets.length} de {tickets.length} tickets
-            </div>
-            
-            {/* Indicador de vista para staff */}
-            <StaffOnly>
-              <div className="flex items-center space-x-2">
-                <div className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
-                  isAdminView ? 'bg-red-100 text-red-800' : 'bg-blue-100 text-blue-800'
-                }`}>
-                  {isAdminView ? 'Vista Administrativa' : 'Vista Operativa'}
-                </div>
-              </div>
-            </StaffOnly>
-          </div>
+            ) : (
+              <EmptyState
+                icon={<Inbox />}
+                title={isClient() ? 'Todavía no tienes tickets' : 'No hay tickets aquí'}
+                description={isClient() ? 'Crea uno y nuestro equipo se pone en marcha.' : 'Cuando lleguen solicitudes aparecerán en esta lista.'}
+                action={
+                  isClient() && (
+                    <Link to="/tickets/new" className={buttonVariants({ size: 'sm' })}>
+                      <Plus className="h-4 w-4" /> Nuevo ticket
+                    </Link>
+                  )
+                }
+              />
+            ))}
         </div>
-      </div>
 
-      {/* Lista de tickets */}
-      <div className="mt-6 bg-white shadow overflow-hidden sm:rounded-md">
-        <ul className="divide-y divide-gray-200">
-          {filteredTickets.map((ticket) => (
-            <li key={ticket.id}>
-              <Link
-                to={`/tickets/${ticket.id}`}
-                className="block hover:bg-gray-50 px-4 py-4 sm:px-6"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center space-x-3">
-                      <span className="text-lg">{getCategoriaIcon(ticket.categoria)}</span>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-gray-900 truncate">
-                          #{ticket.id.slice(0, 8)} - {ticket.titulo}
-                        </p>
-                        <p className="text-sm text-gray-500 truncate">
-                          {ticket.descripcion}
-                        </p>
-                        <div className="mt-2 flex items-center text-xs text-gray-500 space-x-4">
-                          <span>Cliente: {ticket.cliente?.name || 'No disponible'}</span>
-                          <span>•</span>
-                          <span>{formatDate(ticket.createdAt)}</span>
-                          <span>•</span>
-                          <span className="capitalize">{ticket.categoria.replace('_', ' ')}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center space-x-4">
-                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getEstadoColor(ticket.estado)}`}>
-                      {ticket.estado.replace('_', ' ')}
-                    </span>
-                    <span className={`text-sm font-medium ${getPrioridadColor(ticket.prioridad)}`}>
-                      {ticket.prioridad}
-                    </span>
-                    <span className="text-gray-400">→</span>
-                  </div>
-                </div>
-              </Link>
-            </li>
-          ))}
-        </ul>
-
-        {filteredTickets.length === 0 && !loading && (
-          <div className="text-center py-12">
-            <span className="text-4xl">🔍</span>
-            <h3 className="mt-2 text-sm font-medium text-gray-900">No se encontraron tickets</h3>
-            <p className="mt-1 text-sm text-gray-500">
-              {tickets.length === 0 
-                ? 'No tienes tickets aún. Crea tu primer ticket para comenzar.'
-                : 'Intenta ajustar los filtros para encontrar tickets.'
-              }
-            </p>
-            <div className="mt-6">
-              <Link
-                to="/tickets/new"
-                className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-              >
-                ➕ Crear Nuevo Ticket
-              </Link>
-            </div>
+        {!isLoading && !isError && filtered.length > 0 && (
+          <div className="border-t border-border px-4 py-2.5 text-[12px] text-fg-subtle tabular">
+            {filtered.length === scoped.length ? `${filtered.length} tickets` : `${filtered.length} de ${scoped.length} tickets`}
           </div>
         )}
-      </div>
+      </Card>
     </div>
   );
 };
 
-export default TicketsPage; 
+export default TicketsPage;

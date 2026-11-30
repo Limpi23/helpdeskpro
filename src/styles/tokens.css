@@ -1,0 +1,47 @@
+/*
+ * AppDesk design tokens — "Mesa de despacho".
+ * Graphite neutrals with a single chartreuse signal accent. Values are
+ * space-separated RGB channels so Tailwind can apply alpha: `bg-surface/80`.
+ * Dark is the default theme; light is opt-in via <html data-theme="light">.
+ * Token NAMES are a shared contract (remote-control UI uses them).
+ */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: 11 11 13;
+  --surface: 19 19 22;
+  --surface-2: 26 26 30;
+  --surface-3: 36 36 41;
+  --border: 40 40 46;
+  --border-strong: 62 62 70;
+  --fg: 237 237 232;
+  --fg-muted: 166 166 160;
+  --fg-subtle: 128 128 122;
+  --accent: 200 245 90;
+  --accent-fg: 17 21 4;
+  --accent-soft: 200 245 90;
+  --success: 45 212 160;
+  --warning: 251 191 36;
+  --danger: 251 113 133;
+  --info: 96 180 250;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: 246 246 243;
+  --surface: 255 255 255;
+  --surface-2: 241 241 237;
+  --surface-3: 231 231 226;
+  --border: 225 225 219;
+  --border-strong: 203 203 196;
+  --fg: 20 20 18;
+  --fg-muted: 82 82 77;
+  --fg-subtle: 112 112 106;
+  --accent: 77 124 15;
+  --accent-fg: 255 255 255;
+  --accent-soft: 101 163 13;
+  --success: 4 140 100;
+  --warning: 180 100 4;
+  --danger: 210 38 70;
+  --info: 20 110 200;
+}

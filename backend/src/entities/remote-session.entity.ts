@@ -33,6 +33,20 @@ export class RemoteSession {
   @Column({ nullable: true })
   sessionId: string;
 
+  /** Momento en que la sesión pasó a `activa` (llegó la answer WebRTC). */
+  @Column({ type: 'datetime', nullable: true })
+  startedAt: Date | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  endedAt: Date | null;
+
+  /** 'ended_by_host' | 'ended_by_viewer' | 'rejected' | 'timeout' | 'disconnected' */
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  endReason: string | null;
+
+  @Column({ type: 'boolean', default: false })
+  allowControl: boolean;
+
   @CreateDateColumn()
   createdAt: Date;
 

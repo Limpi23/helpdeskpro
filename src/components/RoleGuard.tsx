@@ -17,7 +17,7 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
   requireAll = false,
   fallback = null
 }) => {
-  const { userRole, hasPermission, hasAnyPermission, hasAllPermissions } = usePermissions();
+  const { userRole, hasAnyPermission, hasAllPermissions } = usePermissions();
 
   // Verificar roles
   let hasValidRole = true;
