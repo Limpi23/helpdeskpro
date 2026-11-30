@@ -4,6 +4,7 @@
 mod capture;
 mod commands;
 mod input;
+mod oauth;
 mod permissions;
 mod session;
 
@@ -37,6 +38,7 @@ pub fn run() {
             commands::remote_session_status,
             commands::remote_check_permissions,
             commands::remote_request_permissions,
+            oauth::oauth_start_loopback,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

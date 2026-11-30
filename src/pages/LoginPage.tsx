@@ -6,6 +6,8 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, CircleExclamationPoint, KeyRound, Mail, MonitorUp, MessageSquareText } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
+import { desktopGoogleLogin } from '../services/desktopOAuth';
+import { isNative } from '../services/remote/native';
 import { Button, EstadoBadge, FieldError, Input, Label, PriorityMeter, StatusDot } from '../components/ui';
 import { LogoMark, Wordmark } from '../components/layout/Logo';
 import { ThemeToggle } from '../components/layout/ThemeToggle';
@@ -128,6 +130,10 @@ const LoginPage: React.FC = () => {
   const [processingOAuth, setProcessingOAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const handled = useRef(false);
+  const [waitingBrowser, setWaitingBrowser] = useState(false);
+  const browserAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => browserAbort.current?.abort(), []);
 
   const {
     register,
@@ -156,9 +162,34 @@ const LoginPage: React.FC = () => {
     });
   }, [login]);
 
-  const handleGoogleLogin = () => {
+  const handleGoogleLogin = async () => {
     setAuthError(null);
-    window.location.href = authService.googleLogin();
+    if (!isNative()) {
+      window.location.href = authService.googleLogin();
+      return;
+    }
+    // Desktop: sign in through the system browser (embedded webviews can't use passkeys).
+    const controller = new AbortController();
+    browserAbort.current = controller;
+    setWaitingBrowser(true);
+    try {
+      const token = await desktopGoogleLogin(controller.signal);
+      setWaitingBrowser(false);
+      setProcessingOAuth(true);
+      await login(token);
+    } catch (e) {
+      setProcessingOAuth(false);
+      setWaitingBrowser(false);
+      const reason = e instanceof Error ? e.message : '';
+      if (reason === 'cancelled') return;
+      setAuthError(
+        reason === 'timeout'
+          ? 'Se agotó el tiempo de espera. Vuelve a intentarlo.'
+          : 'No pudimos completar el acceso con Google. Inténtalo de nuevo.',
+      );
+    } finally {
+      browserAbort.current = null;
+    }
   };
 
   const onSubmit = async ({ email, password }: LoginForm) => {
@@ -224,6 +255,20 @@ const LoginPage: React.FC = () => {
                 </div>
                 <h2 className="text-[20px] font-semibold tracking-[-0.02em] text-fg">Validando tu cuenta…</h2>
                 <p className="mt-1.5 text-[14px] text-fg-muted">Estamos confirmando tu acceso con Google.</p>
+              </div>
+            ) : waitingBrowser ? (
+              <div className="flex flex-col items-center text-center" role="status" aria-live="polite">
+                <div className="relative mb-6">
+                  <LogoMark className="h-12 w-12 rounded-[13px]" />
+                  <span className="absolute -inset-2.5 rounded-2xl border border-accent/40 motion-safe:animate-ping" style={{ animationDuration: '1.6s' }} />
+                </div>
+                <h2 className="text-[20px] font-semibold tracking-[-0.02em] text-fg">Continúa en tu navegador</h2>
+                <p className="mt-1.5 max-w-[300px] text-[14px] text-fg-muted">
+                  Abrimos Google en tu navegador. Inicia sesión allí y volverás aquí automáticamente.
+                </p>
+                <Button variant="ghost" size="sm" className="mt-6" onClick={() => browserAbort.current?.abort()}>
+                  Cancelar
+                </Button>
               </div>
             ) : (
               <>

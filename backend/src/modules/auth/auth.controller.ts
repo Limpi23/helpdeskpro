@@ -14,6 +14,7 @@ import { ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import { Request, Response } from 'express';
 import { User } from '../../entities/user.entity';
+import { GoogleAuthGuard, loopbackPortFromState } from './google-auth.guard';
 
 // DTOs para validación
 export class AdminLoginDto {
@@ -76,18 +77,17 @@ export class AuthController {
   }
 
   @Get('google')
-  @UseGuards(AuthGuard('google'))
+  @UseGuards(GoogleAuthGuard)
   googleAuth() {
     // Inicia el flujo de autenticación de Google
     console.log('🚀 Iniciando autenticación con Google...');
   }
 
   @Get('google/callback')
-  @UseGuards(AuthGuard('google'))
+  @UseGuards(GoogleAuthGuard)
   async googleAuthRedirect(@Req() req: Request, @Res() res: Response) {
     try {
       console.log('🔄 Google callback ejecutado');
-      console.log('👤 Usuario recibido:', req.user);
 
       const user = req.user as User;
       if (!user) {
@@ -101,10 +101,14 @@ export class AuthController {
       }
 
       const token = await this.authService.generateJwtToken(user);
-      console.log(
-        '🎫 Token generado exitosamente:',
-        token.substring(0, 20) + '...',
-      );
+
+      // Desktop app (system browser): deliver the token to the app's loopback listener
+      const loopbackPort = loopbackPortFromState(req.query.state);
+      if (loopbackPort) {
+        return res.redirect(
+          `http://127.0.0.1:${loopbackPort}/callback?token=${encodeURIComponent(token)}`,
+        );
+      }
 
       // Redirigir al frontend con el token
       const frontendUrl = this.configService.get<string>(
@@ -113,10 +117,13 @@ export class AuthController {
       );
       const redirectUrl = `${frontendUrl}/login?token=${token}`;
 
-      console.log('🔀 Redirigiendo a:', redirectUrl);
       res.redirect(redirectUrl);
     } catch (error) {
       console.error('❌ Error en callback de Google:', error);
+      const failedPort = loopbackPortFromState(req.query.state);
+      if (failedPort) {
+        return res.redirect(`http://127.0.0.1:${failedPort}/callback?error=auth_failed`);
+      }
       const frontendUrl = this.configService.get<string>(
         'FRONTEND_URL',
         'http://localhost:1420',
