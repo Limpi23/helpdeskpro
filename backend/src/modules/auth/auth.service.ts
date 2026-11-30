@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { User, UserRole } from '../../entities/user.entity';
@@ -32,6 +32,8 @@ export class AuthService {
         googleId: googleUser.googleId,
         role: UserRole.CLIENTE,
       });
+    } else if (!user.isActive) {
+      throw new UnauthorizedException('Cuenta desactivada');
     } else if (!user.googleId) {
       // Actualizar usuario existente con Google ID
       user.googleId = googleUser.googleId;
@@ -52,7 +54,8 @@ export class AuthService {
   }
 
   async validateUser(userId: string): Promise<User | null> {
-    return this.usersService.findById(userId);
+    const user = await this.usersService.findById(userId);
+    return user && user.isActive ? user : null;
   }
 
   async createUser(userData: Partial<User>): Promise<User> {

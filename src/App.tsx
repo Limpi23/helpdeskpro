@@ -13,6 +13,7 @@ import TicketsPage from './pages/TicketsPage';
 import CreateTicketPage from './pages/CreateTicketPage';
 import TicketDetailPage from './pages/TicketDetailPage';
 import ComingSoonPage from './pages/ComingSoonPage';
+import UsersPage from './pages/UsersPage';
 
 const RemoteViewerPage = lazy(() => import('./pages/RemoteViewerPage'));
 
@@ -73,7 +74,7 @@ const AppRoutes: React.FC = () => (
       <Route path="tickets/new" element={<CreateTicketPage />} />
       <Route path="tickets/:id" element={<TicketDetailPage />} />
       <Route path="admin/tickets" element={<TicketsPage />} />
-      <Route path="admin/users" element={<ComingSoonPage kind="usuarios" />} />
+      <Route path="admin/users" element={<UsersPage />} />
       <Route path="admin/reports" element={<ComingSoonPage kind="reportes" />} />
     </Route>
     <Route path="*" element={<Navigate to="/login" replace />} />
